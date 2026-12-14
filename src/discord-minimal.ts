@@ -507,6 +507,7 @@ export class DiscordMinimal extends events.EventEmitter {
 
     private intents: number;
     private shards = 1;
+    private gatewayUrl?: string;
 
     constructor(intents: number[]) {
         super();
@@ -538,16 +539,57 @@ export class DiscordMinimal extends events.EventEmitter {
         }, 7000);
     }
 
+    private async resolveGatewayUrl(): Promise<string | undefined> {
+        try {
+            const info = await getGatewayBot();
+            if (info.url)
+                this.gatewayUrl = info.url;
+        } catch (e) {
+            this.error(`Gateway URL refresh failed: ${e}`);
+        }
+        return this.gatewayUrl;
+    }
+
     private initGatewaySocket(gatewayUrl: string, shardId: number) {
-        const ws = new WebSocket(`${gatewayUrl}/?v=${APIVersion}&encoding=json`);
-
-        const wsd = new WebSocketData(ws, shardId);
+        const wsd = new WebSocketData(shardId);
         this.websocket[shardId] = wsd;
+        this.createSocket(wsd, gatewayUrl);
+    }
 
-        ws.addEventListener('message', (event: MessageEvent) => this.onMessage(wsd, event, shardId));
-        ws.addEventListener('close', (event: CloseEvent) => this.onClose(event, shardId));
-        ws.addEventListener('open', (event: any) => this.onOpen(event, shardId));
-        ws.addEventListener('error', (error: WebSocket.ErrorEvent) => this.error(`Gateway socket init error ${JSON.stringify(error)}`));
+    private createSocket(wsd: WebSocketData, url: string) {
+        let ws: WebSocket;
+        try {
+            ws = new WebSocket(`${url}/?v=${APIVersion}&encoding=json`);
+        } catch (e) {
+            this.error(`Gateway socket creation failed: ${e}`);
+            this.scheduleReconnect(wsd, false);
+            return;
+        }
+        wsd.ws = ws;
+        ws.addEventListener('message', (event: MessageEvent) => this.onMessage(wsd, event, wsd.shard));
+        ws.addEventListener('open', (event: any) => this.onOpen(event, wsd.shard));
+        ws.addEventListener('close', (event: CloseEvent) => this.onClose(event, wsd.shard));
+        ws.addEventListener('error', (error: WebSocket.ErrorEvent) => this.error(`WebSocket Error! ${error.message}`));
+    }
+
+    private scheduleReconnect(wsd: WebSocketData, tryResume: boolean) {
+        if (wsd.reconnectTimer) return; // one pending attempt per shard
+        const attempt = wsd.reconnectAttempts++;
+        const delay = Math.min(1000 * 2 ** attempt, 60000) * (0.5 + Math.random() / 2);
+        wsd.reconnectTimer = setTimeout(async () => {
+            wsd.reconnectTimer = undefined;
+            wsd.resume = tryResume && !!wsd.session_id && !!wsd.resume_url && attempt < 3;
+            if (!wsd.resume) {
+                wsd.session_id = '';
+                wsd.seq = -1;
+            }
+            const url = wsd.resume ? wsd.resume_url : await this.resolveGatewayUrl();
+            if (!url) {
+                this.scheduleReconnect(wsd, false); // nothing to connect to yet; back off and retry
+                return;
+            }
+            this.createSocket(wsd, url);
+        }, delay);
     }
 
     private onMessage(wsd: WebSocketData, event: MessageEvent, shardNum: number) {
@@ -565,12 +607,17 @@ export class DiscordMinimal extends events.EventEmitter {
                 this.sendPayload(wsd.ws, new HeartBeatPayload(wsd.seq));
                 break;
             case 7:
+                wsd.ws.close(4000); // d is null; close non-1000 so the close handler resumes
+                break;
             case 9:
-                if (message.d)
-                    this.sendPayload(
-                        wsd.ws,
-                        new ResumePayload(DiscordMinimal.token ?? '', wsd.session_id, wsd.seq),
-                    );
+                if (message.d) {
+                    this.sendPayload(wsd.ws, new ResumePayload(DiscordMinimal.token ?? '', wsd.session_id, wsd.seq));
+                } else {
+                    wsd.resume = false;
+                    wsd.session_id = '';
+                    wsd.seq = -1;
+                    setTimeout(() => this.sendPayload(wsd.ws, new IdentifyPayload(DiscordMinimal.token ?? '', this.intents, [shardNum, this.shards])), 1000 + Math.random() * 4000);
+                }
                 break;
             case 10:
                 this.startHeartbeat(wsd, shardNum, parseInt(message.d.heartbeat_interval));
@@ -602,7 +649,10 @@ export class DiscordMinimal extends events.EventEmitter {
     }
 
     private error(message: string) {
-        this.emit('error', message);
+        if (this.listenerCount('error') > 0)
+            this.emit('error', message);
+        else
+            console.error(message);
     }
 
     private onOpen(event: WebSocket.Event, shardId: number) {
@@ -611,48 +661,33 @@ export class DiscordMinimal extends events.EventEmitter {
 
     private onClose(event: CloseEvent, shardId: number) {
         const code = event.code;
-
-        clearInterval(this.heartbeats[shardId].timer);
-        this.heartbeats[shardId].timer = undefined;
-
-        this.debug(
-            `${this.baseStr('Close')} | Shard: ${shardId} | Code: ${code} | Reason: ${event.reason}`,
-        );
-
-        if (code < 4000) {
-            this.initReconnect(shardId);
+        const wsd = this.websocket[shardId];
+        const hb = this.heartbeats[shardId];
+        if (hb?.timer) {
+            clearInterval(hb.timer);
+            hb.timer = undefined;
+        }
+        this.debug(`${this.baseStr('Close')} | Shard: ${shardId} | Code: ${code} | Reason: ${event.reason}`);
+        if (!wsd)
             return;
+
+        if ([4004, 4010, 4012, 4013, 4014].includes(code)) { // auth failed, invalid shard/version/intents
+            this.error(`Fatal gateway close ${code}: ${event.reason}`);
+            return; // A retry won't help us here, so just stop
         }
 
-        switch (code) {
-            case 4000:
-            case 4003: // Not authenticated
-            case 4008:
-            case 4009:
-                this.initReconnect(shardId);
-                break;
-            default:
-                this.initReconnectFull();
-                break;
-        }
+        if (code === 4011) {
+            this.initReconnectFull();
+            return;
+        } // sharding required
+
+        this.scheduleReconnect(wsd, ![4007, 4009].includes(code)); // session unusable, don't resume
     }
 
     private initReconnect(shardId: number) {
-        const socketData = this.websocket.find((wsd) => wsd.shard === shardId);
-        if (socketData) {
-            socketData.resume = true;
-            socketData.ws.removeAllListeners();
-            socketData.ws.close(1002);
-
-            const ws = new WebSocket(`${socketData.resume_url}/?v=${APIVersion}&encoding=json`);
-            socketData.ws = ws;
-            ws.addEventListener('message', (event: MessageEvent) => this.onMessage(socketData, event, shardId));
-            ws.addEventListener('close', (event: CloseEvent) => this.onClose(event, shardId));
-            ws.addEventListener('error', (error: WebSocket.ErrorEvent) => {
-                this.error(`WebSocket Error! ${JSON.stringify(error)}`);
-                ws.close();
-            });
-        }
+        const wsd = this.websocket[shardId];
+        if (wsd)
+            this.scheduleReconnect(wsd, true);
     }
 
     private initReconnectFull() {
@@ -709,6 +744,12 @@ export class DiscordMinimal extends events.EventEmitter {
     }
 
     private startHeartbeat(wsd: WebSocketData, shardNum: number, heartbeatDelay: number) {
+        if (wsd.ackPending) {
+            wsd.ws.terminate();
+            return;
+        }
+        wsd.ackPending = true;
+
         if (!this.heartbeats[shardNum]) {
             this.heartbeats[shardNum] = {
                 timer: undefined,
