@@ -534,7 +534,7 @@ export class DiscordMinimal extends events.EventEmitter {
             this.loginInterval = undefined;
         }
 
-        const gatewayInfo = await this.getGatewayUrlWithRetry(generation);
+        const gatewayInfo = await this.getGatewayInfoWithRetry(generation);
         if (!gatewayInfo || generation !== this.loginGeneration)
             return;
 
@@ -577,7 +577,7 @@ export class DiscordMinimal extends events.EventEmitter {
         return (await this.tryFetchGatewayInfo())?.url ?? this.gatewayUrl;
     }
 
-    private async getGatewayUrlWithRetry(generation: number): Promise<DiscordGatewayBotInfo | undefined> {
+    private async getGatewayInfoWithRetry(generation: number): Promise<DiscordGatewayBotInfo | undefined> {
         for (let attempt = 0; ; attempt++) {
             const info = await this.tryFetchGatewayInfo();
             if (info)
@@ -623,9 +623,9 @@ export class DiscordMinimal extends events.EventEmitter {
                 wsd.session_id = '';
                 wsd.seq = -1;
             }
+            const url = wsd.resume ? wsd.resume_url : await this.getGatewayUrl();
             if (this.websocket[wsd.shard] !== wsd)
                 return;
-            const url = wsd.resume ? wsd.resume_url : await this.getGatewayUrl();
             if (!url) {
                 this.scheduleReconnect(wsd, false); // nothing to connect to yet; back off and retry
                 return;
@@ -657,12 +657,14 @@ export class DiscordMinimal extends events.EventEmitter {
                 } else {
                     wsd.resume = false;
                     wsd.session_id = '';
-                    wsd.seq = -1;
+                    const ws = wsd.ws;
                     setTimeout(() => {
-                        this.sendPayload(
-                            wsd.ws,
-                            new IdentifyPayload(DiscordMinimal.token ?? '', this.intents, [shardNum, this.shards])
-                        );
+                        if (wsd.ws === ws) {
+                            this.sendPayload(
+                                ws,
+                                new IdentifyPayload(DiscordMinimal.token ?? '', this.intents, [shardNum, this.shards])
+                            );
+                        }
                     }, 1000 + Math.random() * 4000);
                 }
                 break;
