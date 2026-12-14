@@ -612,7 +612,8 @@ export class DiscordMinimal extends events.EventEmitter {
     }
 
     private scheduleReconnect(wsd: WebSocketData, tryResume: boolean) {
-        if (wsd.reconnectTimer) return; // one pending attempt per shard
+        if (wsd.reconnectTimer)
+            return; // one pending attempt per shard
         const attempt = wsd.reconnectAttempts++;
         const delay = Math.min(1000 * 2 ** attempt, 60000) * (0.5 + Math.random() / 2);
         wsd.reconnectTimer = setTimeout(async () => {
@@ -622,6 +623,8 @@ export class DiscordMinimal extends events.EventEmitter {
                 wsd.session_id = '';
                 wsd.seq = -1;
             }
+            if (this.websocket[wsd.shard] !== wsd)
+                return;
             const url = wsd.resume ? wsd.resume_url : await this.getGatewayUrl();
             if (!url) {
                 this.scheduleReconnect(wsd, false); // nothing to connect to yet; back off and retry
@@ -664,6 +667,7 @@ export class DiscordMinimal extends events.EventEmitter {
                 }
                 break;
             case 10:
+                wsd.ackPending = false;
                 this.startHeartbeat(wsd, shardNum, parseInt(message.d.heartbeat_interval));
                 if (wsd.resume)
                     this.sendPayload(
@@ -680,6 +684,7 @@ export class DiscordMinimal extends events.EventEmitter {
                     );
                 break;
             case 11:
+                wsd.ackPending = false;
                 this.heartbeats[shardNum].lastReceive = new Date();
                 //Heartbeat ACK
                 break;
@@ -726,12 +731,6 @@ export class DiscordMinimal extends events.EventEmitter {
         } // sharding required
 
         this.scheduleReconnect(wsd, ![4007, 4009].includes(code)); // session unusable, don't resume
-    }
-
-    private initReconnect(shardId: number) {
-        const wsd = this.websocket[shardId];
-        if (wsd)
-            this.scheduleReconnect(wsd, true);
     }
 
     private initReconnectFull() {
@@ -819,7 +818,10 @@ export class DiscordMinimal extends events.EventEmitter {
             clearInterval(hBData.timer);
 
         hBData.timer = setInterval(() => {
-            if (wsd.ackPending) { wsd.ws.terminate(); return; }
+            if (wsd.ackPending) {
+                wsd.ws.terminate();
+                return;
+            }
             wsd.ackPending = true;
             hBData.lastSend = new Date();
             this.sendPayload(wsd.ws, new HeartBeatPayload(wsd.seq));
