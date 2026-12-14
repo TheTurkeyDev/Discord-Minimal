@@ -13,15 +13,16 @@
   "license": "MIT",
   "dependencies": {
     "node-fetch": "^2.7.0",
-    "typescript": "^7.0.2",
+    "typescript": "^6.0.3",
     "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/node-fetch": "^2.6.13",
     "@types/ws": "^8.18.2",
-    "@typescript-eslint/eslint-plugin": "^8.41.0",
-    "@typescript-eslint/parser": "^8.41.0",
-    "eslint": "^8.34.0"
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0"
   }
 }

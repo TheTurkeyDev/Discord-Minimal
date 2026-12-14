@@ -1,12 +1,13 @@
-/* eslint-disable indent */
-/* eslint-disable @typescript-eslint/no-explicit-any */
-/* eslint-disable @typescript-eslint/explicit-module-boundary-types */
+
+
+
 
 import WebSocket, { OPEN } from 'ws';
 import events from 'events';
 import { APIVersion, getGatewayBot } from './api/discord-api';
 import { WebSocketData } from './api/websocket-data';
 import {
+    DiscordAPIError,
     DiscordApplicationCommandPermissions,
     DiscordChannel,
     DiscordChannelPinsUpdate,
@@ -160,7 +161,8 @@ export declare interface DiscordMinimal {
     on(event: 'guildCreate', listener: (interaction: DiscordGuild) => void): this;
 
     /**
-     * Sent when a guild becomes or was already unavailable due to an outage, or when the user leaves or is removed from a guild. The inner payload is an unavailable guild object. If the unavailable field is not set, the user was removed from the guild.
+     * Sent when a guild becomes or was already unavailable due to an outage, or when the user leaves or is removed from a guild. 
+     * The inner payload is an unavailable guild object. If the unavailable field is not set, the user was removed from the guild.
      * @event DiscordMinimal#guildDelete
      * @see {@link https://discord.com/developers/docs/topics/gateway-events#guild-delete}
      */
@@ -181,7 +183,8 @@ export declare interface DiscordMinimal {
     on(event: 'guildMemberAdd', listener: (member: DiscordGuildMember) => void): this;
 
     /**
-     * Sent in response to Guild Request Members. You can use the chunk_index and chunk_count to calculate how many chunks are left for your request.
+     * Sent in response to Guild Request Members. You can use the chunk_index and chunk_count to calculate how many chunks 
+     * are left for your request.
      * @event DiscordMinimal#guildMemberChunk
      * @see {@link https://discord.com/developers/docs/topics/gateway-events#guild-members-chunk}
      */
@@ -314,7 +317,8 @@ export declare interface DiscordMinimal {
     on(event: 'channelPinsUpdate', listener: (channelPinsUpdate: DiscordChannelPinsUpdate) => void): this;
 
     /**
-     * APPLICATION_COMMAND_PERMISSIONS_UPDATE event, sent when an application command's permissions are updated. The inner payload is an application command permissions object.
+     * APPLICATION_COMMAND_PERMISSIONS_UPDATE event, sent when an application command's permissions are updated. 
+     * The inner payload is an application command permissions object.
      * @event DiscordMinimal#applicationCommandPermissionsUpdate
      * @see {@link https://discord.com/developers/docs/topics/gateway-events#application-command-permissions-update}
      */
@@ -352,28 +356,32 @@ export declare interface DiscordMinimal {
     on(event: 'threadListSync', listener: (threadListSync: DiscordThreadListSync) => void): this;
 
     /**
-     * Sent when a thread is created, relevant to the current user, or when the current user is added to a thread. The inner payload is a channel object.
+     * Sent when a thread is created, relevant to the current user, or when the current user is added to a thread. 
+     * The inner payload is a channel object.
      * @event DiscordMinimal#threadCreate
      * @see {@link https://discord.com/developers/docs/topics/gateway-events#thread-create}
      */
     on(event: 'threadCreate', listener: (channel: DiscordChannel) => void): this;
 
     /**
-     * Sent when a thread relevant to the current user is deleted. The inner payload is a subset of the channel object, containing just the id, guild_id, parent_id, and type fields.
+     * Sent when a thread relevant to the current user is deleted. The inner payload is a subset of the channel object, 
+     * containing just the id, guild_id, parent_id, and type fields.
      * @event DiscordMinimal#threadDelete
      * @see {@link https://discord.com/developers/docs/topics/gateway-events#thread-delete}
      */
     on(event: 'threadDelete', listener: (channel: DiscordChannel) => void): this;
 
     /**
-     * Sent when a thread is created, relevant to the current user, or when the current user is added to a thread. The inner payload is a channel object.
+     * Sent when a thread is created, relevant to the current user, or when the current user is added to a thread. 
+     * The inner payload is a channel object.
      * @event DiscordMinimal#threadUpdate
      * @see {@link https://discord.com/developers/docs/topics/gateway-events#thread-update}
      */
     on(event: 'threadUpdate', listener: (channel: DiscordChannel) => void): this;
 
     /**
-     * Sent when the thread member object for the current user is updated. The inner payload is a thread member object with an extra guild_id field
+     * Sent when the thread member object for the current user is updated. The inner payload is a thread member 
+     * object with an extra guild_id field
      * @event DiscordMinimal#threadMemberUpdate
      * @see {@link https://discord.com/developers/docs/topics/gateway-events#thread-member-update}
      */
@@ -401,7 +409,8 @@ export declare interface DiscordMinimal {
     on(event: 'entitlementCreate', listener: (entitlement: DiscordEntitlement) => void): this;
 
     /**
-     * Fires when a user's subscription renews for the next billing period. The ends_at field will have an updated value with the new expiration date.
+     * Fires when a user's subscription renews for the next billing period. The ends_at field will have an updated 
+     * value with the new expiration date.
      * @event DiscordMinimal#entitlementUpdate
      * @see {@link https://discord.com/developers/docs/monetization/entitlements#updated-entitlement}
      */
@@ -508,6 +517,8 @@ export class DiscordMinimal extends events.EventEmitter {
     private intents: number;
     private shards = 1;
     private gatewayUrl?: string;
+    private loginInterval?: NodeJS.Timeout;
+    private loginGeneration = 0;
 
     constructor(intents: number[]) {
         super();
@@ -516,15 +527,21 @@ export class DiscordMinimal extends events.EventEmitter {
 
     public async login(token: string) {
         DiscordMinimal.token = token;
+        const generation = ++this.loginGeneration;
 
-        const gatewayInfo = await getGatewayBot().catch(e => {
-            this.error(e);
-            return new DiscordGatewayBotInfo({});
-        });
+        if (this.loginInterval) {
+            clearInterval(this.loginInterval);
+            this.loginInterval = undefined;
+        }
 
+        const gatewayInfo = await this.getGatewayUrlWithRetry(generation);
+        if (!gatewayInfo || generation !== this.loginGeneration)
+            return;
+
+        this.gatewayUrl = gatewayInfo.url;
         this.shards = gatewayInfo.shards;
 
-        const interval = setInterval(() => {
+        this.loginInterval = setInterval(() => {
             const startIndex = this.websocket.length;
             const max = Math.min(
                 gatewayInfo.session_start_limit.max_concurrency,
@@ -534,20 +551,42 @@ export class DiscordMinimal extends events.EventEmitter {
             for (let i = 0; i < max; i++)
                 this.initGatewaySocket(gatewayInfo.url, startIndex + i);
 
-            if (this.websocket.length === this.shards)
-                clearInterval(interval);
+            if (this.websocket.length === this.shards) {
+                clearInterval(this.loginInterval);
+                this.loginInterval = undefined;
+            }
         }, 7000);
     }
 
-    private async resolveGatewayUrl(): Promise<string | undefined> {
+    // Single attempt. Logs failures, records the URL on success.
+    private async tryFetchGatewayInfo(): Promise<DiscordGatewayBotInfo | undefined> {
         try {
             const info = await getGatewayBot();
-            if (info.url)
+            if (info.url && info.shards) {
                 this.gatewayUrl = info.url;
+                return info;
+            }
+            this.error('getGatewayInfo returned no gateway URL');
         } catch (e) {
-            this.error(`Gateway URL refresh failed: ${e}`);
+            this.error(`getGatewayInfo failed: ${e instanceof DiscordAPIError ? `${e.code}: ${e.message}` : e}`);
         }
-        return this.gatewayUrl;
+        return undefined;
+    }
+
+    private async getGatewayUrl(): Promise<string | undefined> {
+        return (await this.tryFetchGatewayInfo())?.url ?? this.gatewayUrl;
+    }
+
+    private async getGatewayUrlWithRetry(generation: number): Promise<DiscordGatewayBotInfo | undefined> {
+        for (let attempt = 0; ; attempt++) {
+            const info = await this.tryFetchGatewayInfo();
+            if (info)
+                return info;
+            const delay = Math.min(1000 * 2 ** attempt, 60000) * (0.5 + Math.random() / 2);
+            await new Promise(resolve => setTimeout(resolve, delay));
+            if (generation !== this.loginGeneration)
+                return undefined;
+        }
     }
 
     private initGatewaySocket(gatewayUrl: string, shardId: number) {
@@ -583,7 +622,7 @@ export class DiscordMinimal extends events.EventEmitter {
                 wsd.session_id = '';
                 wsd.seq = -1;
             }
-            const url = wsd.resume ? wsd.resume_url : await this.resolveGatewayUrl();
+            const url = wsd.resume ? wsd.resume_url : await this.getGatewayUrl();
             if (!url) {
                 this.scheduleReconnect(wsd, false); // nothing to connect to yet; back off and retry
                 return;
@@ -616,7 +655,12 @@ export class DiscordMinimal extends events.EventEmitter {
                     wsd.resume = false;
                     wsd.session_id = '';
                     wsd.seq = -1;
-                    setTimeout(() => this.sendPayload(wsd.ws, new IdentifyPayload(DiscordMinimal.token ?? '', this.intents, [shardNum, this.shards])), 1000 + Math.random() * 4000);
+                    setTimeout(() => {
+                        this.sendPayload(
+                            wsd.ws,
+                            new IdentifyPayload(DiscordMinimal.token ?? '', this.intents, [shardNum, this.shards])
+                        );
+                    }, 1000 + Math.random() * 4000);
                 }
                 break;
             case 10:
@@ -691,8 +735,23 @@ export class DiscordMinimal extends events.EventEmitter {
     }
 
     private initReconnectFull() {
-        for (let i = 0; i < this.websocket.length; i++)
-            this.websocket[i].ws.removeAllListeners();
+        for (const wsd of this.websocket) {
+            if (!wsd)
+                continue;
+            if (wsd.reconnectTimer) {
+                clearTimeout(wsd.reconnectTimer);
+                wsd.reconnectTimer = undefined;
+            }
+            const hb = this.heartbeats[wsd.shard];
+            if (hb?.timer) {
+                clearInterval(hb.timer);
+                hb.timer = undefined;
+            }
+            wsd.ws.removeAllListeners();
+            // A socket still connecting emits 'error' when torn down; with no listener Node throws
+            wsd.ws.on('error', () => { });
+            wsd.ws.terminate();
+        }
         this.websocket = [];
         this.login(DiscordMinimal.token ?? '');
     }
@@ -723,11 +782,13 @@ export class DiscordMinimal extends events.EventEmitter {
             const ready = new DiscordReady(json.d);
             wsd.session_id = ready.session_id;
             wsd.resume_url = ready.resume_gateway_url;
+            wsd.reconnectAttempts = 0;
             this.emit('ready', ready);
         } else if (eventId === 'RESUMED') {
+            wsd.reconnectAttempts = 0;
             this.emit('resumed');
         }
-        // eslint-disable-next-line max-len
+
         else if (
             [
                 'GUILD_APPLICATION_COMMAND_INDEX_UPDATE',
@@ -744,12 +805,6 @@ export class DiscordMinimal extends events.EventEmitter {
     }
 
     private startHeartbeat(wsd: WebSocketData, shardNum: number, heartbeatDelay: number) {
-        if (wsd.ackPending) {
-            wsd.ws.terminate();
-            return;
-        }
-        wsd.ackPending = true;
-
         if (!this.heartbeats[shardNum]) {
             this.heartbeats[shardNum] = {
                 timer: undefined,
@@ -764,6 +819,8 @@ export class DiscordMinimal extends events.EventEmitter {
             clearInterval(hBData.timer);
 
         hBData.timer = setInterval(() => {
+            if (wsd.ackPending) { wsd.ws.terminate(); return; }
+            wsd.ackPending = true;
             hBData.lastSend = new Date();
             this.sendPayload(wsd.ws, new HeartBeatPayload(wsd.seq));
             this.debug(`${this.baseStr('Heartbeat')} | Shard: ${shardNum} | Delay: ${heartbeatDelay}`);
